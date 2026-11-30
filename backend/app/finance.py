@@ -9,7 +9,8 @@ from sqlalchemy import select, or_, func, case
 from sqlalchemy.orm import Session
 from app.auth import current_session, check_origin, now
 from app.families import membership, lock_changes
-from app.models import Account, Transaction, AuditLog
+from app.models import Account, Transaction, AuditLog, Budget
+from app.drafts import parse_draft
 
 router = APIRouter(prefix="/api/v1/families/{family_id}/finance",tags=["finance"])
 Scope = Literal["personal","shared"]
@@ -137,6 +138,53 @@ def void_transaction(family_id:UUID,transaction_id:UUID,request:Request):
         db.commit()
         return {"status":"voided"}
 
+
+class BudgetInput(BaseModel):
+    scope: Scope = "personal"
+    category: str = Field(min_length=1, max_length=60)
+    limit_paise: int = Field(gt=0, le=10**12, strict=True)
+
+class DraftInput(BaseModel):
+    text: str = Field(min_length=1, max_length=400)
+    scope: Scope = "personal"
+
+def scope_key(scope, user):
+    return str(user.id) if scope == "personal" else "shared"
+
+@router.put("/budgets")
+def put_budget(family_id: UUID, payload: BudgetInput, request: Request):
+    with Session(request.app.state.engine) as db:
+        user, member = actor(db, request, family_id, True)
+        if payload.scope == "shared" and member.role not in {"owner", "admin"}:
+            raise HTTPException(403, "Only owners and admins can manage shared budgets")
+        if payload.category not in CATEGORIES["expense"]:
+            raise HTTPException(400, "Select an expense category")
+        month = today().replace(day=1)
+        key = scope_key(payload.scope, user)
+        row = db.get(Budget, (family_id, key, month, payload.category))
+        if row is None:
+            row = Budget(family_id=family_id, scope_key=key, month=month, category=payload.category,
+                         private_owner_id=user.id if payload.scope == "personal" else None,
+                         limit_paise=payload.limit_paise)
+            db.add(row)
+        else:
+            row.limit_paise = payload.limit_paise
+        db.add(AuditLog(user_id=user.id, event="finance_budget_saved"))
+        db.commit()
+        return {"status": "saved", "month": month.isoformat()[:7]}
+
+@router.post("/draft")
+def transaction_draft(family_id: UUID, payload: DraftInput, request: Request):
+    with Session(request.app.state.engine) as db:
+        check_origin(request, write=True)
+        user, member = actor(db, request, family_id)
+        if payload.scope == "shared" and member.role == "viewer":
+            raise HTTPException(403, "Shared workspace is read-only")
+        try:
+            return parse_draft(payload.text, today())
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
 @router.get("/overview")
 def overview(family_id:UUID,request:Request,scope:Scope="personal"):
     with Session(request.app.state.engine) as db:
@@ -160,4 +208,7 @@ def overview(family_id:UUID,request:Request,scope:Scope="personal"):
         recent=db.scalars(base.order_by(Transaction.occurred_on.desc(),Transaction.created_at.desc(),Transaction.id.desc()).limit(100)).all()
         liquid=sum(balances[a.id] for a in accounts if a.kind!="credit_card")
         card=sum(balances[a.id] for a in accounts if a.kind=="credit_card")
-        return {"scope":scope,"today":today().isoformat(),"month":start.isoformat()[:7],"accounts":[info(a,balances[a.id]) for a in accounts],"transactions":[transaction_info(t) for t in recent],"categories":CATEGORIES,"can_create_account":scope=="personal" or member.role in {"owner","admin"},"can_write":scope=="personal" or member.role!="viewer","summary":{"liquid_paise":str(liquid),"credit_card_net_paise":str(card),"income_paise":str(income),"expense_paise":str(expense),"cashflow_paise":str(income-expense),"expense_categories":[{"category":c,"amount_paise":str(v)} for k,c,v in monthly if k=="expense"]}}
+        budgets = db.scalars(select(Budget).where(Budget.family_id == family_id, Budget.scope_key == scope_key(scope, user), Budget.month == start).order_by(Budget.category)).all()
+        spent = {c: int(v) for k, c, v in monthly if k == "expense"}
+        budget_data = [{"category": b.category, "limit_paise": str(b.limit_paise), "spent_paise": str(spent.get(b.category, 0)), "remaining_paise": str(b.limit_paise - spent.get(b.category, 0))} for b in budgets]
+        return {"budgets":budget_data,"can_manage_budgets":scope=="personal" or member.role in {"owner","admin"},"scope":scope,"today":today().isoformat(),"month":start.isoformat()[:7],"accounts":[info(a,balances[a.id]) for a in accounts],"transactions":[transaction_info(t) for t in recent],"categories":CATEGORIES,"can_create_account":scope=="personal" or member.role in {"owner","admin"},"can_write":scope=="personal" or member.role!="viewer","summary":{"liquid_paise":str(liquid),"credit_card_net_paise":str(card),"income_paise":str(income),"expense_paise":str(expense),"cashflow_paise":str(income-expense),"expense_categories":[{"category":c,"amount_paise":str(v)} for k,c,v in monthly if k=="expense"]}}

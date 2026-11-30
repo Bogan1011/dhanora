@@ -178,3 +178,32 @@ def test_finance_ledger_and_scope(db_client):
     assert viewer.post(root+"/transactions",headers=h,json=transaction("expense",100,"Groceries",source=bank)).status_code==404
     assert viewer.post(root+"/transactions",headers=h,json=transaction("expense",100,"Groceries",source=shared)).status_code==403
     assert viewer.get(root+"/overview?scope=shared").json()["accounts"][0]["id"]==shared
+
+
+def test_budget_and_draft(db_client):
+    from app.finance import today
+    client, engine = db_client
+    h = {"Origin": ORIGIN}
+    assert client.post("/api/v1/auth/login", headers=h, json={"email": EMAIL, "password": PASSWORD}).status_code == 200
+    fid = client.get("/api/v1/auth/me").json()["families"][0]["id"]
+    root = f"/api/v1/families/{fid}/finance"
+    account = client.post(root+"/accounts", headers=h, json={"name":"Bank","kind":"bank","opening_date":today().isoformat()}).json()["id"]
+    assert client.put(root+"/budgets", headers=h, json={"category":"Fuel","limit_paise":10000}).status_code == 200
+    assert client.put(root+"/budgets", headers=h, json={"category":"Salary","limit_paise":10000}).status_code == 400
+    assert client.put(root+"/budgets", headers=h, json={"category":"Fuel","limit_paise":0}).status_code == 422
+    draft = client.post(root+"/draft", headers=h, json={"text":"Spent 125 on diesel"})
+    assert draft.status_code == 200 and draft.json()["amount_paise"] == "12500"
+    assert client.get(root+"/overview").json()["transactions"] == []
+    tx = client.post(root+"/transactions", headers=h, json={"request_id":str(uuid.uuid4()),"kind":"expense","account_id":account,"amount_paise":12500,"occurred_on":today().isoformat(),"category":"Fuel"})
+    assert tx.status_code == 201
+    assert client.get(root+"/overview").json()["budgets"] == [{"category":"Fuel","limit_paise":"10000","spent_paise":"12500","remaining_paise":"-2500"}]
+    assert client.get(root+"/overview?scope=shared").json()["budgets"] == []
+    assert client.post(root+"/transactions/"+tx.json()["id"]+"/void",headers=h).status_code == 200
+    assert client.get(root+"/overview").json()["budgets"][0]["spent_paise"] == "0"
+    invitation = client.post(f"/api/v1/families/{fid}/invitations",headers=h,json={"email":"budgetviewer@example.com","role":"viewer"}).json()
+    viewer = TestClient(app,base_url=ORIGIN)
+    assert viewer.post("/api/v1/invitations/accept",headers=h,json={"code":invitation["code"],"display_name":"Viewer","password":PASSWORD}).status_code == 200
+    assert viewer.post("/api/v1/auth/login",headers=h,json={"email":"budgetviewer@example.com","password":PASSWORD}).status_code == 200
+    assert viewer.get(root+"/overview").json()["budgets"] == []
+    assert viewer.put(root+"/budgets",headers=h,json={"scope":"shared","category":"Fuel","limit_paise":10000}).status_code == 403
+    assert viewer.post(root+"/draft",headers=h,json={"scope":"shared","text":"Spent 125 on diesel"}).status_code == 403

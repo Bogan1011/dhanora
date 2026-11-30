@@ -36,3 +36,7 @@ Dhanora is a local-first, self-hosted personal and family management application
 ## Status
 
 Phase 0: repository and development environment setup. Target: v0.1.0-alpha.
+
+## CPU-first Rolly-inspired development
+
+See [the implementation and GPU migration plan](docs/rolly-cpu-first.md). The finance-core development branch adds monthly category budgets and a rule-based quick transaction draft. No GPU or AI service is required.

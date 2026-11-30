@@ -44,7 +44,7 @@ def ready(request: Request):
         with request.app.state.engine.connect() as connection:
             connection.execute(text("SELECT 1"))
             revision = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one_or_none()
-        if revision != "0004_finance":
+        if revision != "0005_budgets":
             return JSONResponse(status_code=503, content={"status": "unavailable"})
     except SQLAlchemyError:
         return JSONResponse(status_code=503, content={"status": "unavailable"})
@@ -52,4 +52,4 @@ def ready(request: Request):
 
 @app.get("/api/v1/status")
 def status():
-    return {"application": "Dhanora", "version": "0.1.0-alpha", "mode": "development", "ai": "disabled"}
+    return {"application": "Dhanora", "version": "0.1.0-alpha", "mode": "development", "ai": "disabled", "draft_provider": "rules"}

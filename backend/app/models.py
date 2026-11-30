@@ -103,3 +103,18 @@ class Transaction(Base):
     voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     voided_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+class Budget(Base):
+    __tablename__ = "budgets"
+    __table_args__ = (
+        CheckConstraint("limit_paise BETWEEN 1 AND 1000000000000", name="ck_budgets_limit"),
+        CheckConstraint("EXTRACT(DAY FROM month) = 1", name="ck_budgets_month"),
+        CheckConstraint("scope_key = 'shared' OR scope_key = CAST(private_owner_id AS VARCHAR)", name="ck_budgets_scope"),
+        CheckConstraint("(scope_key = 'shared' AND private_owner_id IS NULL) OR (scope_key <> 'shared' AND private_owner_id IS NOT NULL)", name="ck_budgets_owner"),
+    )
+    family_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("families.id", ondelete="RESTRICT"), primary_key=True)
+    scope_key: Mapped[str] = mapped_column(String(36), primary_key=True)
+    month: Mapped[date] = mapped_column(Date, primary_key=True)
+    category: Mapped[str] = mapped_column(String(60), primary_key=True)
+    private_owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    limit_paise: Mapped[int] = mapped_column(BigInteger)
